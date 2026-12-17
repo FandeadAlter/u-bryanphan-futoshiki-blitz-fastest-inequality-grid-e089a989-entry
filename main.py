@@ -46,14 +46,22 @@ def tables(n):
         # above[v]: bits of values > v; below[v]: bits of values < v.
         above = [0] + [full & ~((1 << v) - 1) for v in range(1, n + 1)]
         below = [0] + [(1 << (v - 1)) - 1 for v in range(1, n + 1)]
-        t = (peers, units, cell_units, above, below, full)
+        # Per-domain bound masks, indexed by the domain itself:
+        # amin[d] keeps only values above d's smallest possible value,
+        # bmax[d] only values below d's largest. Precomputing all
+        # 2^n domains once replaces two bit_length calls per queue pop
+        # in propagate(), which profiling showed as a hot spot.
+        amin = [above[(d & -d).bit_length()] if d else 0
+                for d in range(full + 1)]
+        bmax = [below[d.bit_length()] for d in range(full + 1)]
+        t = (peers, units, cell_units, amin, bmax, full)
         _TABLES[n] = t
     return t
 
 
 def solve(n, givens, inequalities):
     """Return the solved grid as a flat list of values 1..n."""
-    peers, units, cell_units, above, below, full = tables(n)
+    peers, units, cell_units, amin, bmax, full = tables(n)
     nn = n * n
     dom = [full] * nn
     greater = [[] for _ in range(nn)]  # greater[a]: cells that must exceed a
@@ -80,8 +88,10 @@ def solve(n, givens, inequalities):
             d = dom[i]
             if not d:
                 return False
-            # a < b: b must beat a's smallest possible value.
-            am = above[(d & -d).bit_length()]
+            # a < b: b must beat a's smallest possible value. The bound
+            # mask is only looked up when the cell actually has such a
+            # neighbour -- most cells sit in no inequality at all.
+            am = amin[d] if greater[i] else 0
             for j in greater[i]:
                 dj = dom[j]
                 nd = dj & am
@@ -94,7 +104,7 @@ def solve(n, givens, inequalities):
                         inq[j] = 1
                         stack.append(j)
             # a < b: a must stay under b's largest possible value.
-            bm = below[d.bit_length()]
+            bm = bmax[d] if smaller[i] else 0
             for j in smaller[i]:
                 dj = dom[j]
                 nd = dj & bm
